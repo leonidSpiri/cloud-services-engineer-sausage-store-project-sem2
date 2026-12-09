@@ -1,3 +1,7 @@
+> [!IMPORTANT]
+> Вся работа за третий семестр велась в GitLab.
+> **[Рабочий репозиторий проекта в GitLab](https://cloud-services-engineer.gitlab.students-projects.ru/s1889739/sausage-store)**
+
 # Sausage Store
 
 ## Проект № 1. Инфраструктура в Яндекс Облаке
