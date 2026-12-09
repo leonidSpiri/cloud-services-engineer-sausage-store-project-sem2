@@ -1,1 +1,12 @@
 .env
+
+# Terraform
+.terraform/
+.ci-bin/
+*.tfstate
+*.tfstate.*
+*.tfplan
+infra/tfplan
+*.auto.tfvars
+*.auto.tfvars.json
+authorized_key.json

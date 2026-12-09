@@ -45,16 +45,30 @@ spec:
         app.kubernetes.io/part-of: "sausage-store"
         env: "{{ .Values.global.environment }}"
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: "mongodb"
           image: "{{ .Values.mongodb.image }}"
           imagePullPolicy: "{{ .Values.global.imagePullPolicy }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           envFrom:
             - secretRef:
                 name: "mongodb-secret"
           ports:
             - name: mongodb
               containerPort: {{ .Values.mongodb.containerPort }}
+          readinessProbe:
+            tcpSocket:
+              port: mongodb
           resources:
 {{- toYaml .Values.mongodb.resources | nindent 12 }}
           volumeMounts:

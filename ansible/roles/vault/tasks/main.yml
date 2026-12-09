@@ -1,0 +1,41 @@
+---
+- name: Check Vault deployment variables
+  ansible.builtin.assert:
+    that:
+      - vault_dev_root_token | length > 0
+      - vault_application_secrets.values() | map('length') | min > 0
+    fail_msg: >-
+      Set VAULT_DEV_ROOT_TOKEN_ID, VAULT_PG_USER, VAULT_PG_PASSWORD and
+      VAULT_MONGO_URI before running the playbook.
+
+- name: Install Python requests for the Docker module
+  ansible.builtin.apt:
+    name: python3-requests
+    state: present
+
+- name: Start the Vault container
+  community.docker.docker_container:
+    name: vault
+    image: "{{ vault_image }}"
+    state: started
+    restart_policy: unless-stopped
+    command: [server, -dev]
+    env:
+      VAULT_DEV_ROOT_TOKEN_ID: "{{ vault_dev_root_token | string }}"
+      VAULT_DEV_LISTEN_ADDRESS: "0.0.0.0:8200"
+      SKIP_SETCAP: "true"
+    published_ports:
+      - "8200:8200"
+
+- name: Wait for Vault to become ready
+  ansible.builtin.uri:
+    url: "{{ vault_api_address }}/v1/sys/health"
+    status_code: 200
+    use_proxy: false
+  register: vault_health
+  until: vault_health is succeeded
+  retries: 10
+  delay: 2
+
+- name: Configure application secrets
+  ansible.builtin.import_tasks: secrets.yml

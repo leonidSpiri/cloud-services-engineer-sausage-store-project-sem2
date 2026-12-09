@@ -17,8 +17,8 @@ FROM eclipse-temurin:17-jre-jammy
 ARG VERSION=latest
 WORKDIR /app
 # создаём пользователя jaruser
-RUN groupadd --system jaruser \
-    && useradd --system --gid jaruser --home-dir /nonexistent --shell /usr/sbin/nologin jaruser \
+RUN groupadd --gid 10001 jaruser \
+    && useradd --uid 10001 --gid jaruser --home-dir /nonexistent --shell /usr/sbin/nologin --no-create-home jaruser \
     && apt-get update \
     && apt-get install -y --no-install-recommends dumb-init curl \
     && rm -rf /var/lib/apt/lists/* \
@@ -28,5 +28,5 @@ COPY --chown=jaruser:jaruser \
      --from=builder /usr/src/app/target/sausage-store-${VERSION}.jar ./sausage-store.jar
 EXPOSE 8080
 # приложение будет запускаться под пользователем jaruser
-USER jaruser
+USER 10001:10001
 ENTRYPOINT ["dumb-init", "java", "-jar", "-Dmyserver.bindPort=8080", "./sausage-store.jar"]

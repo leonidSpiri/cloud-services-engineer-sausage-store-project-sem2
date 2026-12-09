@@ -14,6 +14,7 @@ ENV BACKEND_URL=http://backend:8080
 
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=builder /app/dist/frontend/ /usr/share/nginx/html/
+RUN chmod -R a+rX /usr/share/nginx/html
 
 EXPOSE 80
 

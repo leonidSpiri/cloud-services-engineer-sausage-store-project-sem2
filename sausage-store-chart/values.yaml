@@ -17,7 +17,7 @@ frontend:
     path: /
     pathType: Prefix
     tlsSecretName: 2sem-students-projects-wildcard-secret
-  containerPort: 80
+  containerPort: 8080
   image: lspiridonov/sausage-frontend:latest
   resources:
     requests:
@@ -29,6 +29,9 @@ frontend:
   nginxConf: nginx.conf
 
 backend:
+  vault:
+    uri: ""
+    secretName: vault
   annotations:
     path: /actuator/prometheus
     port: "8080"
@@ -61,11 +64,23 @@ backend:
       memory: "512Mi"
       cpu: "500m"
   containerPort: 8080
-  livenessProbe:
+  startupProbe:
+    httpGet:
+      path: /actuator/health/liveness
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 5
+    failureThreshold: 18
+  readinessProbe:
     httpGet:
       path: /actuator/health
-      port: 8080
-    initialDelaySeconds: 60
+      port: http
+    periodSeconds: 10
+    timeoutSeconds: 5
+  livenessProbe:
+    httpGet:
+      path: /actuator/health/liveness
+      port: http
     periodSeconds: 15
     timeoutSeconds: 5
     failureThreshold: 6

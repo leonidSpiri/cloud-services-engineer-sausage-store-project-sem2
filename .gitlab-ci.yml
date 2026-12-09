@@ -1,0 +1,249 @@
+workflow:
+  rules:
+    - if: >-
+        $CI_PIPELINE_SOURCE == "web"
+        && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+        && $OPERATION == "terraform"
+        && $TF_ACTION =~ /^(plan|apply|destroy)$/
+    - if: >-
+        $CI_PIPELINE_SOURCE == "web"
+        && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+        && ($OPERATION == "vault" || $OPERATION == "k8s")
+
+stages:
+  - checkov
+  - plan
+  - apply
+  - terratest
+  - vault
+  - build
+  - package
+
+default:
+  tags:
+    - docker
+
+variables:
+  OPERATION:
+    value: terraform
+    options:
+      - terraform
+      - vault
+      - k8s
+    description: "Подсистема CI/CD"
+  TF_ACTION:
+    value: plan
+    options:
+      - plan
+      - apply
+      - destroy
+    description: "Операция Terraform"
+  TF_ROOT: "$CI_PROJECT_DIR/infra"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  DOCKERHUB_NAMESPACE: lspiridonov
+
+.terraform:
+  rules:
+    - if: '$OPERATION == "terraform"'
+  image:
+    name: hashicorp/terraform:1.13.5
+    entrypoint: [""]
+  before_script: &terraform_init
+    - cd "$TF_ROOT"
+    - |
+      : "${YC_CLOUD_ID:?Set YC_CLOUD_ID in CI/CD variables}"
+      : "${YC_FOLDER_ID:?Set YC_FOLDER_ID in CI/CD variables}"
+      : "${TF_VAR_ssh_public_key:?Set TF_VAR_ssh_public_key in CI/CD variables}"
+      if [ ! -s "${YC_SERVICE_ACCOUNT_KEY_FILE:-}" ]; then
+        echo 'Set YC_SERVICE_ACCOUNT_KEY_FILE as a GitLab File variable.' >&2
+        exit 1
+      fi
+      export TF_CLI_CONFIG_FILE="$TF_ROOT/terraform.rc"
+      export TF_HTTP_ADDRESS="$CI_API_V4_URL/projects/$CI_PROJECT_ID/terraform/state/tfstate"
+      export TF_HTTP_LOCK_ADDRESS="$TF_HTTP_ADDRESS/lock"
+      export TF_HTTP_UNLOCK_ADDRESS="$TF_HTTP_LOCK_ADDRESS"
+      export TF_HTTP_LOCK_METHOD=POST TF_HTTP_UNLOCK_METHOD=DELETE TF_HTTP_RETRY_WAIT_MIN=5
+      export TF_HTTP_USERNAME=gitlab-ci-token
+      export TF_HTTP_PASSWORD="$CI_JOB_TOKEN"
+    - terraform init -no-color -lockfile=readonly
+
+checkov:
+  stage: checkov
+  image:
+    name: bridgecrew/checkov:3.4.5
+    entrypoint: [""]
+  rules:
+    - if: '$OPERATION == "terraform" && ($TF_ACTION == "plan" || $TF_ACTION == "apply")'
+  script:
+    - cd "$TF_ROOT"
+    - checkov --directory . --config-file .checkov.yml
+
+plan:
+  extends: .terraform
+  stage: plan
+  script:
+    - terraform fmt -check -recursive
+    - terraform validate -no-color
+    - |
+      if [ "$TF_ACTION" = destroy ]; then
+        set -- -destroy
+      else
+        set --
+      fi
+      terraform plan -no-color -lock-timeout=3m -out=tfplan "$@"
+  artifacts:
+    access: developer
+    expire_in: 1 day
+    paths:
+      - infra/tfplan
+
+apply:
+  extends: .terraform
+  stage: apply
+  resource_group: terraform-state
+  needs:
+    - job: plan
+      artifacts: true
+  rules:
+    - if: '$OPERATION == "terraform" && $TF_ACTION == "apply"'
+      when: manual
+      allow_failure: false
+  script:
+    - mkdir -p .ci-bin
+    - cp "$(command -v terraform)" .ci-bin/terraform
+    - terraform apply -no-color -lock-timeout=3m tfplan
+  artifacts:
+    access: developer
+    expire_in: 1 day
+    paths:
+      - infra/.ci-bin/terraform
+
+destroy:
+  extends: .terraform
+  stage: apply
+  resource_group: terraform-state
+  needs:
+    - job: plan
+      artifacts: true
+  rules:
+    - if: '$OPERATION == "terraform" && $TF_ACTION == "destroy"'
+      when: manual
+      allow_failure: false
+  manual_confirmation: "Удалить виртуальные машины и сеть по плану Terraform?"
+  script:
+    - terraform apply -no-color -lock-timeout=3m tfplan
+
+terratest:
+  stage: terratest
+  image: golang:1.26.8-bookworm
+  needs:
+    - job: apply
+      artifacts: true
+  rules:
+    - if: '$OPERATION == "terraform" && $TF_ACTION == "apply"'
+  variables:
+    GOTOOLCHAIN: local
+  before_script:
+    - chmod +x "$TF_ROOT/.ci-bin/terraform"
+    - export PATH="$TF_ROOT/.ci-bin:$PATH"
+    - *terraform_init
+  script:
+    - cd test
+    - go test -mod=readonly -v -count=1 ./...
+
+deploy-vault:
+  stage: vault
+  image: python:3.13-slim-bookworm
+  resource_group: terraform-state
+  rules:
+    - if: '$OPERATION == "vault"'
+  variables:
+    ANSIBLE_HOST_PATTERN_MISMATCH: error
+  before_script:
+    - |
+      : "${VAULT_HOST:?Set VAULT_HOST in CI/CD variables}"
+      : "${VAULT_DEV_ROOT_TOKEN_ID:?Set VAULT_DEV_ROOT_TOKEN_ID in CI/CD variables}"
+      : "${VAULT_PG_USER:?Set VAULT_PG_USER in CI/CD variables}"
+      : "${VAULT_PG_PASSWORD:?Set VAULT_PG_PASSWORD in CI/CD variables}"
+      : "${VAULT_MONGO_URI:?Set VAULT_MONGO_URI in CI/CD variables}"
+      if [ ! -s "${VAULT_SSH_PRIVATE_KEY:-}" ] || [ ! -s "${VAULT_SSH_KNOWN_HOSTS:-}" ]; then
+        echo 'Set VAULT_SSH_PRIVATE_KEY and VAULT_SSH_KNOWN_HOSTS as GitLab File variables.' >&2
+        exit 1
+      fi
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends openssh-client
+    - install -d -m 700 "$HOME/.ssh"
+    - install -m 644 "$VAULT_SSH_KNOWN_HOSTS" "$HOME/.ssh/known_hosts"
+    - install -m 600 "$VAULT_SSH_PRIVATE_KEY" "$HOME/.ssh/id_vault"
+    - python -m pip install --disable-pip-version-check --no-cache-dir ansible-core==2.20.11
+    - cd ansible
+    - ansible-galaxy collection install -r requirements.yml
+  script:
+    - ansible-playbook -i inventory/vm.yml --private-key "$HOME/.ssh/id_vault" vault-playbook.yml
+
+build-and-push-images:
+  stage: build
+  image:
+    name: martizih/kaniko:v1.29.2-debug
+    entrypoint: [""]
+  parallel:
+    matrix:
+      - COMPONENT: [backend, frontend, backend-report]
+  rules:
+    - if: '$OPERATION == "k8s"'
+  before_script:
+    - |
+      : "${DOCKER_USER:?Set DOCKER_USER in CI/CD variables}"
+      : "${DOCKER_PASSWORD:?Set DOCKER_PASSWORD in CI/CD variables}"
+      (
+        umask 077
+        mkdir -p /kaniko/.docker
+        auth=$(printf '%s:%s' "$DOCKER_USER" "$DOCKER_PASSWORD" | base64 | tr -d '\n')
+        printf '{"auths":{"https://index.docker.io/v1/":{"auth":"%s"}}}\n' "$auth" > /kaniko/.docker/config.json
+      )
+  script:
+    - |
+      /kaniko/executor \
+        --context "$CI_PROJECT_DIR/$COMPONENT" \
+        --dockerfile "$CI_PROJECT_DIR/$COMPONENT/Dockerfile" \
+        --build-arg "VERSION=$CI_COMMIT_SHA" \
+        --destination "docker.io/$DOCKERHUB_NAMESPACE/sausage-$COMPONENT:$CI_COMMIT_SHA"
+
+package-helm-chart:
+  stage: package
+  image:
+    name: alpine/helm:3.21.2
+    entrypoint: [""]
+  variables:
+    NEXUS_HELM_REPO: https://nexus.infra.students-projects.ru/repository/s1889739-helm/
+    SAUSAGE_STORE_HOST: s1889739.2sem.students-projects.ru
+  needs:
+    - job: build-and-push-images
+      artifacts: false
+  rules:
+    - if: '$OPERATION == "k8s"'
+      when: manual
+      allow_failure: false
+  before_script:
+    - |
+      : "${NEXUS_HELM_REPO_USER:?Set NEXUS_HELM_REPO_USER in CI/CD variables}"
+      : "${NEXUS_HELM_REPO_PASSWORD:?Set NEXUS_HELM_REPO_PASSWORD in CI/CD variables}"
+    - apk add --no-cache curl yq
+  script:
+    - |
+      workdir=$(mktemp -d)
+      chart="$workdir/sausage-store-chart"
+      version="0.1.$CI_JOB_ID"
+      cp -R sausage-store-chart "$chart"
+      yq -i '
+        .backend.image = (strenv(DOCKERHUB_NAMESPACE) + "/sausage-backend:" + strenv(CI_COMMIT_SHA)) |
+        .frontend.image = (strenv(DOCKERHUB_NAMESPACE) + "/sausage-frontend:" + strenv(CI_COMMIT_SHA)) |
+        ."backend-report".image = (strenv(DOCKERHUB_NAMESPACE) + "/sausage-backend-report:" + strenv(CI_COMMIT_SHA)) |
+        .frontend.ingress.host = strenv(SAUSAGE_STORE_HOST)
+      ' "$chart/values.yaml"
+      helm lint "$chart"
+      helm package "$chart" --destination "$workdir" --version "$version" --app-version "$CI_COMMIT_SHA"
+      curl --fail --silent --show-error \
+        --user "$NEXUS_HELM_REPO_USER:$NEXUS_HELM_REPO_PASSWORD" \
+        --upload-file "$workdir/sausage-store-$version.tgz" "${NEXUS_HELM_REPO%/}/"

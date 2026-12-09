@@ -1,0 +1,8 @@
+---
+all:
+  children:
+    vault:
+      hosts:
+        vm-dev:
+          ansible_host: "{{ lookup('ansible.builtin.env', 'VAULT_HOST', default=undef()) }}"
+          ansible_user: ubuntu

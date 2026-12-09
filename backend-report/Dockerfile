@@ -15,6 +15,7 @@ RUN apk add --no-cache ca-certificates
 WORKDIR /app
 
 COPY --from=builder /app/backend-report /app/backend-report
+RUN chmod 0755 /app/backend-report
 
 USER 10001
 

@@ -1,485 +1,97 @@
 # Sausage Store
 
-![image](https://user-images.githubusercontent.com/9394918/121517767-69db8a80-c9f8-11eb-835a-e98ca07fd995.png)
+## Проект № 1. Инфраструктура в Яндекс Облаке
 
+В [infra/](infra/) описал сеть, подсеть, группы безопасности и две ВМ в каталоге `default`: `vm-dev` и `vm-prod`. Настроил правила для SSH и Vault. Для Terraform настроил HTTP backend и сохранил состояние в [GitLab Terraform State](https://cloud-services-engineer.gitlab.students-projects.ru/s1889739/sausage-store/-/terraform).
 
-## Technologies used
+В [GitLab CI](.gitlab-ci.yml) настроил `plan`, `apply` и `destroy`. Перед развёртыванием запустил Checkov и включил `soft-fail`, чтобы замечания проверки не блокировали пайплайн. В [конфигурацию Checkov](infra/.checkov.yml) добавил свою проверку меток ВМ. После `apply` запустил [Terratest](infra/test/). Тестами проверил доступность ВМ и правила группы безопасности `vm-prod`. Ошибка Terratest приводила к падению задания.
 
-* Frontend – TypeScript, Angular.
-* Backend  – Java 16, Spring Boot, Spring Data.
-* Database – H2.
+Перед повторным развёртыванием удалил инфраструктуру через GitLab CI. Затем запустил [пайплайн #24582](https://cloud-services-engineer.gitlab.students-projects.ru/s1889739/sausage-store/-/pipelines/24582) с `OPERATION=terraform` и `TF_ACTION=apply`. План показал шесть добавлений, и `apply` создал все шесть ресурсов.
 
-## Installation guide
-### Backend
+## Проект № 2. Установка Vault через Ansible
 
-Install Java 16 and maven and run:
+В [ansible/](ansible/) добавил инвентарь для `vm-dev` и разделил работу на две роли. В роли `docker` установил Docker, а в роли `vault` запустил Vault 2.1.2 в контейнере в dev-режиме.
 
-```bash
-cd backend
-mvn package
-cd target
-java -jar sausage-store-0.0.1-SNAPSHOT.jar
-```
+В GitLab настроил переменные для Ansible:
 
-### Frontend
+- В `VAULT_HOST` указал публичный IP `vm-dev` из вывода Terraform. После пересоздания ВМ обновил адрес и проверенный ключ хоста в `VAULT_SSH_KNOWN_HOSTS`.
+- В `VAULT_SSH_PRIVATE_KEY` сохранил SSH-ключ пользователя `ubuntu` как переменную типа File.
+- В `VAULT_DEV_ROOT_TOKEN_ID` сохранил root-токен как **Masked and hidden**. Через `VAULT_PG_USER`, `VAULT_PG_PASSWORD` и `VAULT_MONGO_URI` передал параметры баз в плейбук.
 
-Install NodeJS and npm on your computer and run:
+В GitLab запустил пайплайн на `main` с `OPERATION=vault`. Проверил, что Vault запустился и разблокировался автоматически в dev-режиме. Через Ansible записал в `kv/sausage-store` три ключа:
 
-```bash
-cd frontend
-npm install
-npm run build
-npm install -g http-server
-sudo http-server ./dist/frontend/ -p 80 --proxy http://localhost:8080
-```
+- `spring.datasource.username`
+- `spring.datasource.password`
+- `spring.data.mongodb.uri`
 
-Then open your browser and go to [http://localhost](http://localhost)
+Подключился к Vault через SSH-туннель и вошёл методом **Token**. Для проверки указал [адрес Vault UI](http://89.169.153.214:8200/ui/). Проверил, что [страница состояния](http://89.169.153.214:8200/v1/sys/health) ответила `HTTP 200` без авторизации. На скриншоте секрета оставил видимыми только имена ключей.
 
+![Обзор Vault после входа](docs/screenshots/vault-dashboard.jpg)
 
-## Что было сделано
+![Ключи в kv/sausage-store со скрытыми значениями](docs/screenshots/vault-sausage-store.jpg)
 
-В проект добавлены Dockerfile для всех сервисов, CI/CD через GitHub Actions, Flyway-миграции, Helm-чарт для Kubernetes и манифесты инфраструктуры.
+## Проект № 3. Деплой через Argo CD
 
-Основные изменения:
+### Сборка образов в GitLab
 
-- собраны Docker-образы `backend`, `frontend`, `backend-report`;
-- frontend собирается multi-stage Dockerfile: сначала Angular build, потом статика копируется в nginx;
-- исправлена сборка `backend-report`;
-- добавлены Flyway-миграции для PostgreSQL;
-- описан общий Helm-чарт `sausage-store`;
-- добавлены Kubernetes-манифесты для PostgreSQL и MongoDB с PVC;
-- добавлен `backend-report` chart;
-- доработан frontend chart: nginx config, Service, Ingress, TLS;
-- добавлены стратегии деплоя: `RollingUpdate` для backend и `Recreate` для backend-report;
-- добавлена Job для создания пользователя и базы в MongoDB;
-- настроен GitHub Actions pipeline.
-
-## Docker
-
-Backend собирается в multi-stage Dockerfile. Далее образ публикуется в Docker Hub.
-
-Frontend тоже собирается в два этапа:
-
-1. `node:10.24.1-buster-slim` устанавливает зависимости и собирает Angular.
-2. `nginx:1.25-alpine` отдаёт собранную статику.
-
-Nginx использует шаблон:
-
-```text
-frontend/nginx.conf.template
-```
-
-В Kubernetes nginx-конфиг дополнительно создаётся через Helm `ConfigMap`. Он проксирует `/api` в backend service.
-
-Go Backend-report сервис собирается в `golang:1.20-alpine`, затем бинарник копируется в маленький `alpine:3.19`.
-
-## Миграции PostgreSQL
-
-Миграции лежат в:
-
-```text
-backend/src/main/resources/db/migration
-```
-
-Добавлены четыре файла:
-
-```text
-V001__create_tables.sql
-V002__change_schema.sql
-V003__insert_data.sql
-V004__create_index.sql
-```
-
-Flyway включён в `backend/src/main/resources/application.properties`:
-
-```properties
-spring.flyway.enabled=true
-spring.flyway.baseline-on-migrate=true
-spring.flyway.locations=classpath:db/migration
-```
-
-При старте backend подключается к PostgreSQL и применяет миграции автоматически.
-
-## CI/CD
-
-Workflow лежит в `.github/workflows/deploy.yaml`
-
-Pipeline запускается при push в `main`.
-
-### Secrets GitHub Actions
-
-Для работы pipeline нужны секреты:
-
-```text
-DOCKER_USER
-DOCKER_PASSWORD
-NEXUS_HELM_REPO
-NEXUS_HELM_REPO_USER
-NEXUS_HELM_REPO_PASSWORD
-SAUSAGE_STORE_NAMESPACE
-KUBE_CONFIG
-```
-
-### Job `build_and_push_to_docker_hub`
-
-Эта job собирает и публикует три Docker-образа:
-
-```text
-lspiridonov/sausage-backend
-lspiridonov/sausage-frontend
-lspiridonov/sausage-backend-report
-```
-
-Каждый образ получает два тега `latest` и `<github.sha>`
-
-Тег `<github.sha>` используется в деплое. Так проще понять, какой commit сейчас работает в кластере.
-
-### Job `add_helm_chart_to_nexus`
-
-Эта job проверяет и упаковывает Helm chart:
+Сначала попробовал обычную сборку через Docker на общем shell-runner. Для backend использовал такую команду. Для frontend и backend-report запускал сборку из их каталогов.
 
 ```bash
-helm lint ./sausage-store-chart
-helm template sausage-store ./sausage-store-chart --debug
-helm package ./sausage-store-chart
+printf '%s' "$DOCKER_PASSWORD" | docker login --username "$DOCKER_USER" --password-stdin
+docker build --build-arg "VERSION=$CI_COMMIT_SHA" --push \
+  -t "$DOCKERHUB_NAMESPACE/sausage-backend:latest" \
+  -t "$DOCKERHUB_NAMESPACE/sausage-backend:$CI_COMMIT_SHA" ./backend/
 ```
 
-Версия чарта формируется из номера запуска GitHub Actions:
+В [задании #41928](https://cloud-services-engineer.gitlab.students-projects.ru/s1889739/sausage-store/-/jobs/41928) вошёл в Docker Hub, но при сборке получил `permission denied` на `/var/run/docker.sock`. Изменить права на общем раннере я не мог, поэтому перевёл сборку на Kaniko. Он собирал образы по тем же Dockerfile внутри задания без доступа к Docker-демону.
 
-```text
-0.1.<github.run_number>-<github.run_attempt>
-```
+![Ошибка доступа к Docker API на shell-runner](docs/screenshots/docker-build-error.png)
 
-### Job `deploy_helm_chart_to_kubernetes`
+В [пайплайне #24583](https://cloud-services-engineer.gitlab.students-projects.ru/s1889739/sausage-store/-/pipelines/24583) запустил три параллельные сборки на раннере с тегом `docker` и опубликовал образы в Docker Hub с тегом `CI_COMMIT_SHA`. Пароль Docker Hub передал через CI/CD Variables. После сборки запустил [package-helm-chart](https://cloud-services-engineer.gitlab.students-projects.ru/s1889739/sausage-store/-/jobs/41949). В задании подставил теги образов в значения Helm, проверил чарт и опубликовал версию `0.1.41949` в Nexus.
 
-Эта job:
+### Helm-чарт
 
-- устанавливает Helm;
-- устанавливает kubectl;
-- добавляет Nexus как Helm repository;
-- настраивает kubeconfig;
-- рендерит chart перед деплоем;
-- выполняет `helm upgrade --install`.
+В [sausage-store-chart/](sausage-store-chart/) собрал четыре сабчарта и вынес параметры в [values.yaml](sausage-store-chart/values.yaml):
 
-Образы прокидываются в chart через `--set`:
+- **frontend.** Настроил Nginx для выдачи Angular-статики и проксирования `/api` на backend. Добавил Service и Ingress с TLS для учебного домена.
+- **backend.** Добавил Service и настроил подключение Spring Boot к PostgreSQL и MongoDB. Подключил [миграции Flyway](backend/src/main/resources/db/migration), настроил `RollingUpdate` и проверки запуска, готовности и доступности. В Kubernetes передал параметры баз через ConfigMap и Secret при выключенной интеграции Spring с Vault.
+- **backend-report.** Передал настройки через ConfigMap и Secret, добавил проверку готовности на `/api/v1/health` и настроил HPA от одной до трёх реплик.
+- **infra.** Развернул PostgreSQL и MongoDB как StatefulSet с PVC. Добавил Job для создания пользователя MongoDB.
 
-```bash
---set backend.image="${BACKEND_IMAGE}:${GITHUB_SHA}"
---set frontend.image="${FRONTEND_IMAGE}:${GITHUB_SHA}"
---set backend-report.image="${BACKEND_REPORT_IMAGE}:${GITHUB_SHA}"
-```
+В Dockerfile frontend и backend-report исправил права на статику и исполняемый файл, чтобы поды запускались без root. В Argo CD настроил порядок синхронизации: сначала базы, затем инициализация MongoDB, после неё приложения и автомасштабирование.
 
-## Helm chart
+### Развёртывание и проверка
 
-Основной chart находится в папке:
+Вошёл в Argo CD через GitLab. В проекте `s1889739` подключил [Helm-репозиторий Nexus](https://nexus.infra.students-projects.ru/repository/s1889739-helm/) и проверил статус подключения `Successful`.
 
-```text
-sausage-store-chart
-```
+Создал приложение `sausage-store-s1889739`, указал чарт `sausage-store` с диапазоном версий `0.1.x` и включил автосинхронизацию. Для развёртывания выбрал кластер `https://kubernetes.default.svc` и namespace `ep-namespace-74c2a69f0b3b46c3a7b9e2a0-g1`.
 
-Структура:
+После развёртывания проверил статусы `Healthy`, `Synced` и `Sync OK` у версии `0.1.41949`. Приложение и витрину оставил доступными для проверки. [Argo CD](https://argocd.infra.students-projects.ru/applications/argocd/sausage-store-s1889739) · [Витрина](https://s1889739.2sem.students-projects.ru/)
 
-```text
-sausage-store-chart
-├── Chart.yaml
-├── values.yaml
-└── charts
-    ├── backend
-    ├── backend-report
-    ├── frontend
-    └── infra
-```
+![Статусы приложения после синхронизации](docs/screenshots/argocd-sync.jpg)
 
-Корневой `Chart.yaml` описывает общий chart приложения:
+### Проверка ресурсов в Kubernetes
 
-```yaml
-apiVersion: v2
-type: application
-name: sausage-store
-version: 0.1.0
-appVersion: "latest"
-```
+Проверил Deployments — у каждого из трёх компонентов был готов один под из одного.
 
-Сабчарты подключены через `dependencies`:
+![Kubernetes deployments](docs/screenshots/kubernetes-deployments.png)
 
-```yaml
-dependencies:
-  - name: backend
-    version: 0.1.0
-  - name: backend-report
-    version: 0.1.0
-  - name: frontend
-    version: 0.1.0
-  - name: infra
-    version: 0.1.0
-```
+Проверил поды — пять были в `Running`, задание инициализации MongoDB завершилось с `Succeeded`.
 
-## `values.yaml`
+![Kubernetes pods](docs/screenshots/kubernetes-pods.png)
 
-`values.yaml` - главный файл настроек. Пользователь чарта меняет параметры здесь, а шаблоны берут значения через `.Values`.
+Проверил StatefulSets — у MongoDB и PostgreSQL было по одной готовой реплике.
 
-### Стратегия backend:
+![Kubernetes statefulsets](docs/screenshots/kubernetes-statefulsets.png)
 
-```yaml
-strategy:
-  type: RollingUpdate
-  rollingUpdate:
-    maxUnavailable: 0
-    maxSurge: 1
-```
+Сверил ReplicaSets — для всех трёх фактическое число готовых реплик совпало с заданным.
 
-При обновлении Kubernetes сначала создаёт новый pod, а старый убирает после готовности нового.
+![Kubernetes replicasets](docs/screenshots/kubernetes-replicasets.png)
 
-### Liveness probe:
+Проверил наличие Kubernetes Secrets для приложений, баз данных и TLS.
 
-```yaml
-livenessProbe:
-  httpGet:
-    path: /actuator/health
-    port: 8080
-```
+![Kubernetes secrets](docs/screenshots/kubernetes-secrets.png)
 
-Kubernetes ходит на `/actuator/health`. Если приложение перестаёт отвечать, pod будет перезапущен.
+Проверил Services — все пять были в статусе `Active`.
 
-## Сабчарт `frontend`
-
-Путь:
-
-```text
-sausage-store-chart/charts/frontend
-```
-
-
-### `templates/deployment.yaml`
-
-Создаёт Deployment frontend.
-
-Что делает:
-
-- запускает контейнер nginx с образом frontend;
-- монтирует nginx-конфиг из ConfigMap;
-- задаёт resources;
-- добавляет labels Helm/Kubernetes.
-
-### `templates/service.yaml`
-
-Создаёт ClusterIP Service для frontend.
-
-Ingress не ходит напрямую в pod. Он обращается в Service, а Service выбирает pod по label:
-
-```yaml
-selector:
-  app: "{{ .Release.Name }}-{{ .Chart.Name }}"
-```
-
-### `templates/ingress.yaml`
-
-Создаёт внешний вход в приложение.
-
-Host:
-
-```text
-front-lspiridonov.2sem.students-projects.ru
-```
-
-## Сабчарт `backend`
-
-Путь:
-
-```text
-sausage-store-chart/charts/backend
-```
-
-
-### `templates/secret.yaml`
-
-Создаёт Secret:
-
-```yaml
-postgres_password
-mongo_uri
-```
-
-Эти значения попадают в контейнер как env-переменные:
-
-```text
-SPRING_DATASOURCE_PASSWORD
-SPRING_DATA_MONGODB_URI
-```
-
-### `templates/deployment.yaml`
-
-Создаёт Deployment backend.
-
-Важные части:
-
-- `RollingUpdate` обновляет pod без полного простоя;
-- `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD` настраивают PostgreSQL;
-- `SPRING_DATA_MONGODB_URI` настраивает MongoDB;
-- `SPRING_CLOUD_VAULT_ENABLED=false` отключает Vault;
-- `MANAGEMENT_HEALTH_VAULT_ENABLED=false` отключает Vault health indicator;
-- `livenessProbe` проверяет `/actuator/health`;
-- `resources` ограничивают CPU и memory под quota namespace.
-
-В этом же файле описан `VerticalPodAutoscaler`:
-
-```yaml
-apiVersion: autoscaling.k8s.io/v1
-kind: VerticalPodAutoscaler
-```
-
-Он привязан к backend Deployment:
-
-```yaml
-targetRef:
-  apiVersion: apps/v1
-  kind: Deployment
-  name: "{{ .Release.Name }}-{{ .Chart.Name }}"
-```
-
-### `templates/service.yaml`
-
-Создаёт ClusterIP Service backend на порту `8080`.
-
-Frontend nginx обращается к нему по имени `sausage-store-backend-service`
-
-## Сабчарт `backend-report`
-
-Путь:
-
-```text
-sausage-store-chart/charts/backend-report
-```
-
-### `templates/configmap.yaml`
-
-Создаёт ConfigMap:
-
-```yaml
-PORT: "8080"
-```
-
-Сервис читает переменную `PORT` и слушает этот порт.
-
-### `templates/secret.yaml`
-
-Создаёт Secret:
-
-```yaml
-DB: mongodb://reports:reportspassword@mongodb:27017/sausage-store?authSource=sausage-store
-```
-
-### `templates/deployment.yaml`
-
-Создаёт Deployment backend-report.
-
-В контейнер передаются:
-
-```text
-PORT
-DB
-```
-
-### `templates/service.yaml`
-
-Создаёт ClusterIP Service на порту `8080`.
-
-### `templates/hpa.yaml`
-
-Создаёт HorizontalPodAutoscaler.
-
-Он масштабирует backend-report:
-
-```yaml
-minReplicas: 1
-maxReplicas: 3
-averageUtilization: 75
-```
-
-## Сабчарт `infra`
-
-Путь:
-
-```text
-sausage-store-chart/charts/infra
-```
-
-Здесь лежат PostgreSQL, MongoDB и Job для подготовки пользователя MongoDB.
-
-### `templates/postgresql.yaml`
-
-Файл создаёт три ресурса:
-
-- `Secret`;
-- `StatefulSet`;
-- `Service`.
-
-Secret хранит:
-
-```text
-POSTGRES_DB
-POSTGRES_USER
-POSTGRES_PASSWORD
-```
-
-StatefulSet запускает PostgreSQL. Для базы выбран StatefulSet, а не Deployment, потому что PostgreSQL хранит состояние.
-
-Данные сохраняются в PVC:
-
-```yaml
-volumeClaimTemplates:
-  - metadata:
-      name: "postgresql-data"
-```
-
-### `templates/mongodb.yaml`
-
-Файл создаёт:
-
-- `Secret`;
-- `StatefulSet`;
-- `Service`.
-
-Secret хранит root-доступ MongoDB:
-
-```text
-MONGO_INITDB_ROOT_USERNAME
-MONGO_INITDB_ROOT_PASSWORD
-MONGO_INITDB_DATABASE
-```
-
-MongoDB тоже запускается через StatefulSet и получает PVC:
-
-```text
-mongodb-data
-```
-
-### `templates/mongodb-init-job.yaml`
-
-Этот файл нужен, чтобы автоматически создать пользователя MongoDB для отчётов.
-
-Файл создаёт:
-
-- Secret `mongodb-reports-secret`;
-- Job `{{ .Release.Name }}-mongodb-init`.
-
-Job запускается как Helm hook:
-
-```yaml
-helm.sh/hook: "post-install,post-upgrade"
-helm.sh/hook-weight: "5"
-helm.sh/hook-delete-policy: "before-hook-creation"
-```
-
-## Resources и quota
-
-В namespace есть ограничения по ресурсам. Из-за этого requests и limits заданы во всех workload:
-
-- frontend;
-- backend;
-- backend-report;
-- PostgreSQL;
-- MongoDB;
-- MongoDB init Job.
-
-Текущие значения подобраны так, чтобы базовый набор pod помещался в quota и оставался запас на HPA и hook Job.
+![Kubernetes services](docs/screenshots/kubernetes-services.png)

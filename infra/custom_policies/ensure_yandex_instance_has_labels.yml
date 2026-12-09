@@ -1,0 +1,19 @@
+metadata:
+  id: CKV2_YC_CUSTOM_1
+  name: Виртуальная машина должна иметь метки
+  category: CONVENTION
+  severity: MEDIUM
+scope:
+  provider: yandex
+definition:
+  and:
+    - cond_type: attribute
+      resource_types:
+        - yandex_compute_instance
+      attribute: labels
+      operator: exists
+    - cond_type: attribute
+      resource_types:
+        - yandex_compute_instance
+      attribute: labels
+      operator: is_not_empty

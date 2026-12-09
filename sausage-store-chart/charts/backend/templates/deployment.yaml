@@ -4,6 +4,8 @@ kind: Deployment
 metadata:
   name: "{{ .Release.Name }}-{{ .Chart.Name }}"
   namespace: "{{ .Release.Namespace }}"
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
   labels:
     app.kubernetes.io/name: "{{ .Chart.Name }}"
     app.kubernetes.io/instance: "{{ .Release.Name }}"
@@ -35,20 +37,44 @@ spec:
         app.kubernetes.io/part-of: "sausage-store"
         env: "{{ .Values.global.environment }}"
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: "{{ .Chart.Name }}"
           image: "{{ .Values.image }}"
           imagePullPolicy: "{{ .Values.imagePullPolicy }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           env:
             - name: SPRING_CLOUD_VAULT_ENABLED
               value: "{{ .Values.env.vaultEnabled }}"
             - name: MANAGEMENT_HEALTH_VAULT_ENABLED
               value: "{{ .Values.env.vaultHealthEnabled }}"
+            - name: MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED
+              value: "true"
             - name: SPRING_DATASOURCE_URL
               valueFrom:
                 configMapKeyRef:
                   name: "{{ .Release.Name }}-{{ .Chart.Name }}-conf"
                   key: postgres_uri
+            {{- if eq (toString .Values.env.vaultEnabled) "true" }}
+            - name: SPRING_CONFIG_IMPORT
+              value: "vault://kv/sausage-store"
+            - name: SPRING_CLOUD_VAULT_URI
+              value: {{ required "Set backend.vault.uri when Vault is enabled" .Values.vault.uri | quote }}
+            - name: SPRING_CLOUD_VAULT_FAIL_FAST
+              value: "true"
+            - name: SPRING_CLOUD_VAULT_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "Set backend.vault.secretName when Vault is enabled" .Values.vault.secretName | quote }}
+                  key: vault_token
+            {{- else }}
             - name: SPRING_DATASOURCE_USERNAME
               valueFrom:
                 configMapKeyRef:
@@ -64,6 +90,7 @@ spec:
                 secretKeyRef:
                   name: "{{ .Release.Name }}-{{ .Chart.Name }}-secret"
                   key: mongo_uri
+            {{- end }}
             - name: REPORT_PATH
               valueFrom:
                 configMapKeyRef:
@@ -79,13 +106,20 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.containerPort }}
+          startupProbe:
+{{- toYaml .Values.startupProbe | nindent 12 }}
+          readinessProbe:
+{{- toYaml .Values.readinessProbe | nindent 12 }}
           livenessProbe:
 {{- toYaml .Values.livenessProbe | nindent 12 }}
+{{- if .Capabilities.APIVersions.Has "autoscaling.k8s.io/v1/VerticalPodAutoscaler" }}
 ---
 apiVersion: autoscaling.k8s.io/v1
 kind: VerticalPodAutoscaler
 metadata:
   name: "{{ .Release.Name }}-{{ .Chart.Name }}-vpa"
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
   labels:
     app.kubernetes.io/name: "{{ .Chart.Name }}"
     app.kubernetes.io/instance: "{{ .Release.Name }}"
@@ -104,3 +138,4 @@ spec:
 {{- toYaml .Values.vpa.updatePolicy | nindent 4 }}
   resourcePolicy:
 {{- toYaml .Values.vpa.resourcePolicy | nindent 4 }}
+{{- end }}

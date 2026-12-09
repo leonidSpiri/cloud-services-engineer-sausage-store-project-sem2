@@ -45,13 +45,27 @@ spec:
         app.kubernetes.io/part-of: "sausage-store"
         env: "{{ .Values.global.environment }}"
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: "postgresql"
           image: "{{ .Values.postgresql.image }}"
           imagePullPolicy: "{{ .Values.global.imagePullPolicy }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           ports:
             - name: postgresql
               containerPort: {{ .Values.postgresql.containerPort }}
+          readinessProbe:
+            tcpSocket:
+              port: postgresql
           envFrom:
             - secretRef:
                 name: "postgresql-secret"

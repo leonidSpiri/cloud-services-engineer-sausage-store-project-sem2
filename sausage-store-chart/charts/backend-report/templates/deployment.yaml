@@ -4,6 +4,8 @@ kind: Deployment
 metadata:
   name: "{{ .Release.Name }}-{{ .Chart.Name }}"
   namespace: "{{ .Release.Namespace }}"
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
   labels:
     app.kubernetes.io/name: "{{ .Chart.Name }}"
     app.kubernetes.io/instance: "{{ .Release.Name }}"
@@ -31,10 +33,19 @@ spec:
         app.kubernetes.io/part-of: "sausage-store"
         env: "{{ .Values.global.environment }}"
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: "{{ .Chart.Name }}"
           image: "{{ .Values.image }}"
           imagePullPolicy: "{{ .Values.global.imagePullPolicy }}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           env:
             - name: PORT
               valueFrom:
@@ -51,3 +62,7 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.containerPort }}
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: http

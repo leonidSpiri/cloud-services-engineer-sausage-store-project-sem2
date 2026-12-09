@@ -1,0 +1,10 @@
+framework:
+  - terraform
+  - secrets
+skip-check:
+  - CKV_SECRET_13
+external-checks-dir:
+  - ./custom_policies
+output: cli
+skip-download: true
+soft-fail: true

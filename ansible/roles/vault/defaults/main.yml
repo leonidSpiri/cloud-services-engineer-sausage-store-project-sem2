@@ -1,0 +1,8 @@
+---
+vault_image: hashicorp/vault:2.1.2
+vault_api_address: http://127.0.0.1:8200
+vault_dev_root_token: "{{ lookup('ansible.builtin.env', 'VAULT_DEV_ROOT_TOKEN_ID') }}"
+vault_application_secrets:
+  spring.datasource.username: "{{ lookup('ansible.builtin.env', 'VAULT_PG_USER') }}"
+  spring.datasource.password: "{{ lookup('ansible.builtin.env', 'VAULT_PG_PASSWORD') }}"
+  spring.data.mongodb.uri: "{{ lookup('ansible.builtin.env', 'VAULT_MONGO_URI') }}"
